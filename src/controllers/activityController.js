@@ -1,8 +1,17 @@
-const Activity = require("../models/Activity");
+const supabase = require("../config/supabase");
 
 const getActivity = async (_req, res) => {
   try {
-    const activity = await Activity.find().sort({ timestamp: -1 }).limit(20);
+    const { data: activity, error } = await supabase
+      .from("activities")
+      .select("*")
+      .order("timestamp", { ascending: false })
+      .limit(20);
+
+    if (error) {
+      throw error;
+    }
+
     return res.json(activity);
   } catch (err) {
     return res.status(500).json({ error: err.message });

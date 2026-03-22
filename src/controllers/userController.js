@@ -1,4 +1,4 @@
-const User = require("../models/User");
+const supabase = require("../config/supabase");
 
 const loginUser = async (req, res) => {
   try {
@@ -8,13 +8,43 @@ const loginUser = async (req, res) => {
       return res.status(400).json({ error: "username and wallet are required" });
     }
 
-    let user = await User.findOne({ wallet });
+    const { data: existingUsers, error: findError } = await supabase
+      .from("users")
+      .select("*")
+      .eq("wallet", wallet)
+      .limit(1);
+
+    if (findError) {
+      throw findError;
+    }
+
+    let user = existingUsers[0];
 
     if (!user) {
-      user = await User.create({ username, wallet });
+      const { data: createdUser, error: createError } = await supabase
+        .from("users")
+        .insert({ username, wallet })
+        .select("*")
+        .single();
+
+      if (createError) {
+        throw createError;
+      }
+
+      user = createdUser;
     } else if (user.username !== username) {
-      user.username = username;
-      await user.save();
+      const { data: updatedUser, error: updateError } = await supabase
+        .from("users")
+        .update({ username })
+        .eq("id", user.id)
+        .select("*")
+        .single();
+
+      if (updateError) {
+        throw updateError;
+      }
+
+      user = updatedUser;
     }
 
     return res.json(user);
@@ -25,7 +55,15 @@ const loginUser = async (req, res) => {
 
 const getUser = async (req, res) => {
   try {
-    const user = await User.findById(req.params.id);
+    const { data: user, error } = await supabase
+      .from("users")
+      .select("*")
+      .eq("id", req.params.id)
+      .single();
+
+    if (error && error.code !== "PGRST116") {
+      throw error;
+    }
 
     if (!user) {
       return res.status(404).json({ error: "User not found" });

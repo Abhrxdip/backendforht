@@ -1,9 +1,8 @@
-const User = require("../models/User");
 const { getLeaderboard } = require("../services/leaderboardService");
 
 const getLeaderboardController = async (_req, res) => {
   try {
-    const leaderboard = await getLeaderboard(User);
+    const leaderboard = await getLeaderboard();
     return res.json(leaderboard);
   } catch (err) {
     return res.status(500).json({ error: err.message });

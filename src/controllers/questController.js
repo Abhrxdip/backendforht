@@ -1,6 +1,4 @@
-const User = require("../models/User");
-const Quest = require("../models/Quest");
-const Activity = require("../models/Activity");
+const supabase = require("../config/supabase");
 const { calculateLevel } = require("../services/xpService");
 const { checkAchievements } = require("../services/achievementService");
 const { mintAchievement } = require("../services/blockchainService");
@@ -8,7 +6,15 @@ const { getLeaderboard } = require("../services/leaderboardService");
 
 const getQuests = async (_req, res) => {
   try {
-    const quests = await Quest.find().sort({ xp: -1 });
+    const { data: quests, error } = await supabase
+      .from("quests")
+      .select("*")
+      .order("xp", { ascending: false });
+
+    if (error) {
+      throw error;
+    }
+
     return res.json(quests);
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -23,8 +29,18 @@ const completeQuest = async (req, res) => {
       return res.status(400).json({ error: "userId and questId are required" });
     }
 
-    const user = await User.findById(userId);
-    const quest = await Quest.findById(questId);
+    const [{ data: user, error: userError }, { data: quest, error: questError }] = await Promise.all([
+      supabase.from("users").select("*").eq("id", userId).single(),
+      supabase.from("quests").select("*").eq("id", questId).single()
+    ]);
+
+    if (userError && userError.code !== "PGRST116") {
+      throw userError;
+    }
+
+    if (questError && questError.code !== "PGRST116") {
+      throw questError;
+    }
 
     if (!user) {
       return res.status(404).json({ error: "User not found" });
@@ -34,24 +50,51 @@ const completeQuest = async (req, res) => {
       return res.status(404).json({ error: "Quest not found" });
     }
 
-    user.xp += quest.xp;
-    user.level = calculateLevel(user.xp);
+    const currentAchievements = Array.isArray(user.achievements) ? user.achievements : [];
+    const nextXp = user.xp + quest.xp;
+    const nextLevel = calculateLevel(nextXp);
 
-    const unlocked = checkAchievements(user);
+    const userState = {
+      ...user,
+      xp: nextXp,
+      level: nextLevel,
+      achievements: currentAchievements
+    };
+
+    const unlocked = checkAchievements(userState);
+    const nextAchievements = [...currentAchievements, ...unlocked];
 
     unlocked.forEach((achievement) => {
-      user.achievements.push(achievement);
       mintAchievement("solana", user.wallet, achievement);
       mintAchievement("algorand", user.wallet, achievement);
     });
 
-    await user.save();
+    const { error: updateUserError } = await supabase
+      .from("users")
+      .update({
+        xp: nextXp,
+        level: nextLevel,
+        achievements: nextAchievements
+      })
+      .eq("id", user.id);
 
-    const activity = await Activity.create({
+    if (updateUserError) {
+      throw updateUserError;
+    }
+
+    const { data: activity, error: activityError } = await supabase
+      .from("activities")
+      .insert({
       message: `${user.username} completed ${quest.title} (+${quest.xp} XP)`
-    });
+      })
+      .select("*")
+      .single();
 
-    const leaderboard = await getLeaderboard(User);
+    if (activityError) {
+      throw activityError;
+    }
+
+    const leaderboard = await getLeaderboard();
     const io = req.io || req.app.get("io");
 
     if (io) {
@@ -61,8 +104,8 @@ const completeQuest = async (req, res) => {
 
     return res.json({
       xpGained: quest.xp,
-      totalXP: user.xp,
-      level: user.level,
+      totalXP: nextXp,
+      level: nextLevel,
       achievementsUnlocked: unlocked
     });
   } catch (err) {
